@@ -1,0 +1,4 @@
+Microchip.*_DFP.*.atpack
+dfp/
+xc8-v*
+build/
