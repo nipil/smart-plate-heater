@@ -1,4 +1,4 @@
-/* 
+/*
  * File:   main.c
  * Author: nipil
  *
@@ -54,6 +54,10 @@ typedef union {
     int16_t as_int16[2];
 } HX711_VALUE;
 
+// Number of samples below threshold required to disable heating
+// As documented in readme, this HX711 does 2.5 samples per second
+#define DISABLE_HEATING_CONFIRMATIONS_REQUIRED (5)
+
 void main(void) {
 
     // Allow using GP2 as GPIO (disable T0CS)
@@ -79,8 +83,12 @@ void main(void) {
 
     // recorded value on threshold
     int16_t recorded_value = 0;
+    uint8_t disable_heating_confirmations = 0;
 
     while (1) {
+
+        // PHASE 1: read the weight sensor
+
         // less opcodes if using 8 or 16 bits than 32 bits
         HX711_VALUE values;
         values.as_int16[0] = 0;
@@ -145,30 +153,52 @@ void main(void) {
 
         // FIXME: process engouh bits ... or not ?
 
-        // SAFETY: if too light at all, disable unconditionally
-        if (values.as_int16[1] < RAW_THRESHOLD_ALLOW_CENTER) {
-            GPIObits.GP0 = 0;
-            continue;
+        // PHASE 2: manage confirmations before disabling the heater
+
+        // Detect each sample if the weight measured is below a threshold
+        if (
+            // SAFETY: if too light at all, disable unconditionally
+            (values.as_int16[1] < RAW_THRESHOLD_ALLOW_CENTER)
+            ||
+            // FUNCTION: if too light relatively to the recorded value, disable
+            (values.as_int16[1] < recorded_value)
+        ) {
+            // increment confirmation counter without overflowing
+            disable_heating_confirmations += 1;
+            // cap the confirmations so that it does not overflow
+            if (disable_heating_confirmations > DISABLE_HEATING_CONFIRMATIONS_REQUIRED) {
+                disable_heating_confirmations = DISABLE_HEATING_CONFIRMATIONS_REQUIRED;
+            }
+        } else {
+            // Reset counter on any sample above both threshold
+            disable_heating_confirmations = 0;
         }
 
-        // FUNCTION: if too light relatively to the recorded value, disable
-        if (values.as_int16[1] < recorded_value) {
+        // After enough confirmation, actually disable the heating
+        if (disable_heating_confirmations >= DISABLE_HEATING_CONFIRMATIONS_REQUIRED) {
             GPIObits.GP0 = 0;
             recorded_value = 0;
+            disable_heating_confirmations = 0;
             continue;
         }
 
-        // enough weight present is still present
+        // PHASE 3: manage starting the heater
+
+        // SAFETY: if too light at all, prevent any heater activation
+        if (values.as_int16[1] < RAW_THRESHOLD_ALLOW_CENTER) {
+            continue;
+        }
 
         // if button is not pressed (state high, pulled-up), stay the same
         if (GPIObits.GP3) {
             continue;
         }
 
-        // button is pressed (state forced to low)
-
         // enable heat output
         GPIObits.GP0 = 1;
+
+        // Reset confirmation counter to start with a fresh confirmation delay
+        disable_heating_confirmations = 0;
 
         // record current value for later use as a fine threshold (less opcodes if done in 2 steps)
         recorded_value = values.as_int16[1];
